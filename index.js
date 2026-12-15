@@ -3,18 +3,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 export const name = 'fastsh-native'
 export const inject = ['tools', 'workingDirectory', 'subprocess', 'sandboxPolicy']
 
-// Pinned to a published release; each executable is checked against the publisher's SHA256SUMS.txt.
-export const FASTSH_RELEASE = 'v1.5.0'
-export const FASTSH_SHA256 = {
-  x64: '046610d0efe44779a141b7a0841a88f02cd82d963743ce61c731a7d918d3d89d',
-  arm64: '153c1d828cb62233e84af70c5a01b8d08c96d2a15934333bcb986bc10479207b',
-}
-export const FASTSH_DOWNLOAD_BASE = `https://github.com/QwinkleTee/fastsh/releases/download/${FASTSH_RELEASE}`
+export const FASTSH_LATEST_URL = 'https://github.com/QwinkleTee/fastsh/releases/latest'
+export const FASTSH_DOWNLOAD_BASE = 'https://github.com/QwinkleTee/fastsh/releases/download'
 const REQUEST_TIMEOUT_MS = 120_000
 const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_MAX_TIMEOUT_MS = 600_000
@@ -138,22 +133,87 @@ async function download(url, signal, maxBytes) {
   return Buffer.concat(chunks)
 }
 
-/** Read the publisher's checksum list, so a changed release becomes a visible mismatch instead of a silent trust decision. */
-async function publisherChecksum(file, signal) {
+/** Extract one asset's digest from the publisher's SHA256SUMS.txt format. */
+export function digestFromChecksums(text, file) {
+  for (const raw of text.split(/\r?\n/)) {
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(raw.trim())
+    if (match !== null && match[2] === file) return match[1].toLowerCase()
+  }
+  return undefined
+}
+
+/** Resolve GitHub's latest stable release, following only its authoritative redirect. */
+export async function resolveLatestRelease(signal) {
+  let response
+  try {
+    response = await fetch(FASTSH_LATEST_URL, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+      headers: { 'user-agent': 'dsh-fastsh' },
+    })
+  } catch (error) {
+    if (signal.aborted) throw signal.reason ?? error
+    throw new Error(`fastsh: could not check the latest release at ${FASTSH_LATEST_URL}. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
+  if (![301, 302, 303, 307, 308].includes(response.status)) {
+    throw new Error(`fastsh: could not determine the latest release: GitHub returned HTTP ${response.status} from ${FASTSH_LATEST_URL}`)
+  }
+  const location = response.headers.get('location')
+  if (!location) throw new Error('fastsh: GitHub\'s latest-release response has no redirect location')
+  let url
+  try { url = new URL(location, FASTSH_LATEST_URL) }
+  catch { throw new Error(`fastsh: invalid latest-release redirect: ${location}`) }
+  const prefix = '/QwinkleTee/fastsh/releases/tag/'
+  if (url.origin !== 'https://github.com' || !url.pathname.startsWith(prefix) || url.pathname.indexOf('/', prefix.length) !== -1) {
+    throw new Error(`fastsh: unexpected latest-release redirect: ${location}`)
+  }
+  let tag
+  try { tag = decodeURIComponent(url.pathname.slice(prefix.length)) } catch { tag = '' }
+  if (!/^[0-9A-Za-z][0-9A-Za-z._-]{0,100}$/.test(tag)) throw new Error(`fastsh: invalid release tag in redirect: ${location}`)
+  return tag
+}
+
+/** Read the publisher's checksum for a file from the same versioned release as that file. */
+async function publisherChecksum(tag, file, signal) {
+  const url = `${FASTSH_DOWNLOAD_BASE}/${encodeURIComponent(tag)}/SHA256SUMS.txt`
   let text
-  try { text = (await download(`${FASTSH_DOWNLOAD_BASE}/SHA256SUMS.txt`, signal, 64 * 1024)).toString('utf8') }
+  try { text = (await download(url, signal, 64 * 1024)).toString('utf8') }
   catch (error) {
     if (signal.aborted) throw signal.reason ?? error
-    throw new Error(`fastsh: could not download SHA256SUMS.txt for ${FASTSH_RELEASE}. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    throw new Error(`fastsh: could not download the checksum for ${tag}. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
-  const line = text.split(/\r?\n/).map((value) => value.trim()).find((value) => value.endsWith(`  ${file}`))
-  if (line === undefined) throw new Error(`fastsh: SHA256SUMS.txt for ${FASTSH_RELEASE} has no entry for ${file}`)
-  const digest = line.slice(0, 64).toLowerCase()
-  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error(`fastsh: invalid checksum for ${file} in SHA256SUMS.txt`)
+  const digest = digestFromChecksums(text, file)
+  if (digest === undefined) throw new Error(`fastsh: SHA256SUMS.txt for ${tag} has no valid entry for ${file}`)
   return digest
 }
 
-/** Install the pinned executable, atomically publish it only after its digest matches, and reuse it thereafter. */
+function stateFileFor(executable) {
+  return join(dirname(executable), 'release.json')
+}
+
+/** Only a release recorded after a verified install may serve as an offline fallback. */
+async function readVerifiedRelease(executable) {
+  const stateFile = stateFileFor(executable)
+  try {
+    const saved = JSON.parse(await readFile(stateFile, 'utf8'))
+    if (saved === null || typeof saved !== 'object' || !/^[0-9A-Za-z][0-9A-Za-z._-]{0,100}$/.test(saved.release) || !/^[0-9a-f]{64}$/.test(saved.sha256)) return undefined
+    if (sha256(await readFile(executable)) !== saved.sha256) return undefined
+    return { release: saved.release, sha256: saved.sha256 }
+  } catch {
+    return undefined
+  }
+}
+
+async function saveVerifiedRelease(executable, release, digest) {
+  const stateFile = stateFileFor(executable)
+  const temporary = `${stateFile}.${process.pid}.${randomUUID()}.tmp`
+  await writeFile(temporary, JSON.stringify({ release, sha256: digest }, null, 2) + '\n', { flag: 'wx' })
+  try { await rename(temporary, stateFile) }
+  catch (error) { await rm(temporary, { force: true }); throw error }
+}
+
+/** Resolve the latest stable release on each load; reuse it when installed, otherwise replace atomically. */
 function provision(settings, logger) {
   const arch = fastshTarget()
   if (settings.executable !== undefined) {
@@ -163,55 +223,62 @@ function provision(settings, logger) {
     ? join(settings.installDir, 'fastsh.exe')
     : join(defaultInstallDir(), arch, 'fastsh.exe')
   let pending
-  return async (signal) => {
-    if (pending === undefined) {
-      pending = (async () => {
-        const expected = FASTSH_SHA256[arch]
-        try {
-          if (sha256(await readFile(executable)) === expected) return { executable, source: 'ready' }
-          logger.warn('installed fastsh at %s failed its digest check; reinstalling %s', executable, FASTSH_RELEASE)
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw new Error(`fastsh: cannot read ${executable}: ${error.message}`, { cause: error })
-        }
-        const file = executableName(arch)
-        const base = `${FASTSH_DOWNLOAD_BASE}/${file}`
-        const published = await publisherChecksum(file, signal)
-        if (published !== expected) {
-          throw new Error(`fastsh: SHA256SUMS.txt for ${FASTSH_RELEASE} reports ${published} for ${file}, but this plugin pins ${expected}. Upgrade dsh-fastsh before installing.`)
-        }
-        let bytes
-        try { bytes = await download(base, signal, 32 * 1024 * 1024) }
-        catch (error) {
-          if (signal.aborted) throw signal.reason ?? error
-          throw new Error(`fastsh: could not download ${FASTSH_RELEASE} from ${base}. Check access to GitHub Releases and try again. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
-        }
-        if (sha256(bytes) !== expected) {
-          throw new Error(`fastsh: SHA-256 mismatch for ${base}; expected ${expected}. Nothing was installed.`)
-        }
-        const directory = join(executable, '..')
-        await mkdir(directory, { recursive: true })
-        const temporary = `${executable}.${process.pid}.${randomUUID()}.download`
-        await writeFile(temporary, bytes, { flag: 'wx' })
-        try {
-          await chmod(temporary, 0o755)
-          await rename(temporary, executable)
-        } catch (error) {
-          await rm(temporary, { force: true })
-          throw error
-        }
-        logger.info('installed fastsh %s (%s) at %s', FASTSH_RELEASE, arch, executable)
-        return { executable, source: 'downloaded' }
-      })()
-      pending.catch((error) => { pending = undefined; if (!signal.aborted) logger.error(error) })
+  async function installLatest(signal) {
+    const file = executableName(arch)
+    let installedDigest
+    try { installedDigest = sha256(await readFile(executable)) }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw new Error(`fastsh: cannot read ${executable}: ${error.message}`, { cause: error })
     }
-    try { return await pending }
+    const tag = await resolveLatestRelease(signal)
+    const expected = await publisherChecksum(tag, file, signal)
+    if (installedDigest === expected) {
+      const saved = await readVerifiedRelease(executable)
+      if (saved === undefined || saved.release !== tag) await saveVerifiedRelease(executable, tag, expected)
+      logger.info('fastsh %s is already installed at %s', tag, executable)
+      return { executable, version: tag, sha256: expected, source: 'ready' }
+    }
+    const url = `${FASTSH_DOWNLOAD_BASE}/${encodeURIComponent(tag)}/${file}`
+    let bytes
+    try { bytes = await download(url, signal, 32 * 1024 * 1024) }
     catch (error) {
       if (signal.aborted) throw signal.reason ?? error
+      throw new Error(`fastsh: could not download ${tag} from ${url}. Check access to GitHub Releases and try again. ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    }
+    if (sha256(bytes) !== expected) {
+      throw new Error(`fastsh: SHA-256 mismatch for ${url}; expected ${expected}. Nothing was installed.`)
+    }
+    await mkdir(dirname(executable), { recursive: true })
+    const temporary = `${executable}.${process.pid}.${randomUUID()}.download`
+    await writeFile(temporary, bytes, { flag: 'wx' })
+    try {
+      await chmod(temporary, 0o755)
+      await rename(temporary, executable)
+    } catch (error) {
+      await rm(temporary, { force: true })
       throw error
     }
+    try { await saveVerifiedRelease(executable, tag, expected) }
+    catch (error) { throw new Error(`fastsh: downloaded ${tag}, but could not record its verified release: ${error.message}`, { cause: error }) }
+    logger.info('installed latest fastsh %s (%s) at %s', tag, arch, executable)
+    return { executable, version: tag, sha256: expected, source: installedDigest === undefined ? 'downloaded' : 'updated' }
+  }
+  return async (signal) => {
+    if (pending !== undefined) return pending
+    pending = (async () => {
+      try { return await installLatest(signal) }
+      catch (error) {
+        if (signal.aborted) throw signal.reason ?? error
+        const previous = await readVerifiedRelease(executable)
+        if (previous === undefined) throw error
+        logger.warn('fastsh could not update to the latest release; using previously verified %s. %s', previous.release, error.message)
+        return { executable, version: previous.release, sha256: previous.sha256, source: 'previous' }
+      }
+    })()
+    pending.then(() => { pending = undefined }, () => { pending = undefined })
+    return pending
   }
 }
-
 
 export function apply(ctx, config = {}) {
   for (const service of REQUIRED) {

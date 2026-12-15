@@ -18,9 +18,9 @@ dsh plugin --profile web add github:yurin7/dsh-fastsh
 
 Restart DSH after a CLI install. The profile name is the DSH profile where you want the tools, not necessarily `web`. This bundle has no build step and asks for no install-script approval.
 
-The tools appear as `fastsh_run` and `fastsh_run_batch`. The bundle is enabled on installation. On first load it downloads fastsh v1.5.0 for your Windows architecture (x64 or ARM64), checks the digest against the release publisher’s `SHA256SUMS.txt` **and** the digest pinned in this plugin, then atomically installs it at `%LOCALAPPDATA%\dsh-fastsh\<arch>\fastsh.exe`. The plugin is still loading tools during this one-time download; a call waits for the same install to finish. Subsequent loads verify and reuse the binary.
+The tools appear as `fastsh_run` and `fastsh_run_batch`. The bundle is enabled on installation. On each load, the plugin asks GitHub for the latest published fastsh release, chooses the build for your Windows architecture (x64 or ARM64), and compares its official `SHA256SUMS.txt` digest with the installed binary. If there is a new release, it downloads, checks and then atomically replaces the binary at `%LOCALAPPDATA%\dsh-fastsh\<arch>\fastsh.exe`. The same binary is reused without downloading when the digest already matches. There is no release number hard-coded in the plugin.
 
-No fastsh installation or separate configuration is needed before the plugin is installed. You need network access to GitHub Releases for the first download.
+No fastsh installation, version selection or separate configuration is needed. You need network access to GitHub Releases; version discovery follows GitHub's redirect to the latest release and does not use the rate-limited GitHub API. An update is picked up on the next plugin load or DSH restart. If a check, checksum or download fails, the last binary that this plugin verified is still used and the next call retries the update.
 
 ## What you get
 
@@ -51,14 +51,15 @@ The plugin never invokes `fastsh install` and never writes another application�
 ## Requirements and limits
 
 - Windows 10/11 on x64 or ARM64, with DSH `0.3.0-rc.2` (the version tested).
-- A GitHub Releases connection for first download. A checksum mismatch publishes nothing: fresh installs leave no executable, while an existing file is never executed without a successful digest verification.
-- The release executable is not Authenticode-signed by upstream; this plugin verifies its SHA-256 digest.
+- A GitHub Releases connection for installation and update checks. A checksum mismatch publishes nothing: fresh installs leave no executable, a failed update keeps the previous verified binary, and a file is never executed without an earlier successful digest verification.
+- Automatic updates track the latest stable GitHub release only; prereleases and quiet background upgrades are not included.
+- The release executable is not Authenticode-signed by upstream; this plugin verifies the SHA-256 digest from that release's `SHA256SUMS.txt`.
 - Independent commands only: fastsh `jobs` DAGs and persistent sessions are not exposed by this plugin.
 - The plugin is an independent integration, not an upstream fastsh package. fastsh is MIT-licensed software by QwinkleTee.
 
 ## Verification
 
-The automated tests use Node's built-in test runner: `node --test test.mjs`. They cover parameter schemas, working-directory resolution, timeout and concurrency parameters, the permission guard, bad download digests, failed download retries, and configured executable overrides.
+The automated tests use Node's built-in test runner: `node --test test.mjs`. They cover parameter schemas, working-directory resolution, timeout and concurrency parameters, the permission guard, latest-release redirect discovery, version updates, unchanged builds, bad download digests, verified fallback, and configured executable overrides.
 
 The implementation was also exercised in an isolated DSH home without the user profile’s bundles or previously installed fastsh executables: it downloaded and reported the correct SHA-256, the native tool list contained `fastsh_run` and `fastsh_run_batch`, and calls went through DSH's real tools executor in a fully accessible session with a default directory, explicit absolute and relative directories, a two-command batch, a timeout (exit 124) and a guarded workspace-write session.
 

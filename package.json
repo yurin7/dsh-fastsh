@@ -1,7 +1,7 @@
 {
   "name": "dsh-fastsh",
-  "version": "1.0.0",
-  "description": "Install fastsh automatically and use it as DSH native tools, without an MCP server.",
+  "version": "1.1.0",
+  "description": "Automatically install the latest fastsh release and use it as DSH native tools, without an MCP server.",
   "license": "MIT",
   "type": "module",
   "keywords": [

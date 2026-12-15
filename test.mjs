@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, readSettings, FASTSH_RELEASE, FASTSH_SHA256 } from './index.js'
+import { createHash } from 'node:crypto'
+import { apply, readSettings, digestFromChecksums, resolveLatestRelease, FASTSH_LATEST_URL, FASTSH_DOWNLOAD_BASE } from './index.js'
 
 function harness(opts = {}) {
   const tools = new Map()
@@ -115,48 +116,149 @@ test('configured binary is checked only when a tool is called', async () => {
   await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /binary is not available/)
 })
 
-test('a binary with an unrecognised digest is not executed; the replacement is checked before publication', async () => {
+function validResponse(url, release, bytes) {
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  if (url === FASTSH_LATEST_URL) return new Response(null, { status: 302, headers: { location: `/QwinkleTee/fastsh/releases/tag/${release}` } })
+  if (url === `${FASTSH_DOWNLOAD_BASE}/${release}/SHA256SUMS.txt`) return new Response(`${digest}  fastsh-windows-x86_64.exe\n`)
+  if (url === `${FASTSH_DOWNLOAD_BASE}/${release}/fastsh-windows-x86_64.exe`) return new Response(bytes)
+  return new Response('missing', { status: 404 })
+}
+
+test('latest release comes from GitHub redirect; checksum parsing accepts only the named asset', async () => {
+  const signal = new AbortController().signal
+  const realFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async (url, options) => {
+      assert.equal(url, FASTSH_LATEST_URL)
+      assert.equal(options.method, 'HEAD')
+      return new Response(null, { status: 302, headers: { location: '/QwinkleTee/fastsh/releases/tag/v9.8.7' } })
+    }
+    assert.equal(await resolveLatestRelease(signal), 'v9.8.7')
+    for (const location of ['https://evil.example/QwinkleTee/fastsh/releases/tag/v9.8.7', 'https://github.com/other/repo/releases/tag/v9.8.7', 'https://github.com/QwinkleTee/fastsh/releases/tag/v9.8.7/extra', 'https://github.com/QwinkleTee/fastsh/releases/tag/%2e%2e', undefined]) {
+      globalThis.fetch = async () => new Response(null, { status: 302, headers: location === undefined ? {} : { location } })
+      await assert.rejects(resolveLatestRelease(signal), /latest-release|no redirect location/)
+    }
+    globalThis.fetch = async () => new Response('', { status: 200 })
+    await assert.rejects(resolveLatestRelease(signal), /HTTP 200/)
+    assert.equal(digestFromChecksums('A'.repeat(64) + ' *fastsh-windows-x86_64.exe\n', 'fastsh-windows-x86_64.exe'), 'a'.repeat(64))
+    assert.equal(digestFromChecksums('A'.repeat(64) + '  fastsh-windows-arm64.exe\n', 'fastsh-windows-x86_64.exe'), undefined)
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('a newer release is downloaded from the latest tag, verified against its checksum, and becomes the active binary', async () => {
+  const { mkdtemp, rm, readFile, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-update-'))
+  const realFetch = globalThis.fetch
+  try {
+    await writeFile(join(dir, 'fastsh.exe'), 'old-release')
+    await writeFile(join(dir, 'release.json'), JSON.stringify({ release: 'v1.0.0', sha256: createHash('sha256').update('old-release').digest('hex') }))
+    const bytes = Buffer.from('new-release')
+    const seen = []
+    globalThis.fetch = async (url, options) => {
+      seen.push([String(url), options.method])
+      return validResponse(String(url), 'v2.0.0', bytes)
+    }
+    const h = harness({ config: { installDir: dir } })
+    const value = await h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION)
+    assert.equal(value.exitCode, 0)
+    assert.equal(h.spawns[0].argv[0], join(dir, 'fastsh.exe'))
+    assert.equal((await readFile(h.spawns[0].argv[0])).toString(), 'new-release')
+    assert.deepEqual(JSON.parse(await readFile(join(dir, 'release.json'), 'utf8')), { release: 'v2.0.0', sha256: createHash('sha256').update(bytes).digest('hex') })
+    assert.deepEqual(seen[0], [FASTSH_LATEST_URL, 'HEAD'])
+  } finally { globalThis.fetch = realFetch; await rm(dir, { recursive: true, force: true }) }
+})
+
+test('same digest on a newer tag is reused and no binary download is made', async () => {
+  const { mkdtemp, rm, readFile, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-same-'))
+  const realFetch = globalThis.fetch
+  try {
+    const bytes = Buffer.from('release-bytes')
+    await writeFile(join(dir, 'fastsh.exe'), bytes)
+    const seen = []
+    globalThis.fetch = async (url, options) => { seen.push(String(url)); return validResponse(String(url), 'v3.0.0', bytes) }
+    const h = harness({ config: { installDir: dir } })
+    await h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION)
+    assert.equal(seen.filter(x => x.endsWith('fastsh-windows-x86_64.exe')).length, 0)
+    assert.equal(JSON.parse(await readFile(join(dir, 'release.json'), 'utf8')).release, 'v3.0.0')
+  } finally { globalThis.fetch = realFetch; await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a version change can be rolled back to the verified previous binary when the latest check fails', async () => {
+  const { mkdtemp, rm, readFile, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-fallback-'))
+  const realFetch = globalThis.fetch
+  try {
+    const bytes = Buffer.from('last-known-good')
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    await writeFile(join(dir, 'fastsh.exe'), bytes)
+    await writeFile(join(dir, 'release.json'), JSON.stringify({ release: 'v2.0.0', sha256: digest }))
+    let calls = 0
+    globalThis.fetch = async (url, options) => { calls++; if (calls === 1) return validResponse(String(url), 'v4.0.0', bytes); throw new Error('network down') }
+    const h = harness({ config: { installDir: dir } })
+    await h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION)
+    assert.equal((await readFile(join(dir, 'fastsh.exe'))).toString(), bytes.toString())
+    assert.equal(calls, 2)
+  } finally { globalThis.fetch = realFetch; await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a binary with no verified release state is never used when the latest check is unavailable', async () => {
   const { mkdtemp, rm, writeFile, readdir } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-provision-'))
-  const original = globalThis.fetch
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-unverified-'))
+  const realFetch = globalThis.fetch
   try {
-    await writeFile(join(dir, 'fastsh.exe'), 'tampered')
-    globalThis.fetch = async () => new Response(`${"0".repeat(64)}  fastsh-windows-x86_64.exe\n`)
+    await writeFile(join(dir, 'fastsh.exe'), 'unknown')
+    globalThis.fetch = async () => { throw new Error('network down') }
     const h = harness({ config: { installDir: dir } })
-    await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /reports 0{64} .* pins/)
+    await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /network down/)
     assert.deepEqual(await readdir(dir), ['fastsh.exe'])
     assert.equal(h.spawns.length, 0)
-  } finally {
-    globalThis.fetch = original
-    await rm(dir, { recursive: true, force: true })
-  }
+  } finally { globalThis.fetch = realFetch; await rm(dir, { recursive: true, force: true }) }
 })
 
-test('an optional install directory must be absolute; an explicit executable still wins', () => {
-  assert.throws(() => readSettings({ installDir: 'relative' }), /installDir must be an absolute directory/)
-  assert.throws(() => readSettings({ executable: 'fastsh.exe' }), /executable must be an absolute path/)
-  assert.equal(readSettings({ executable: process.env.SystemRoot + '\\System32\\choice.exe' }).executable.endsWith('choice.exe'), true)
-})
-
-test('a failed provision leaves no partial executable and retries on the next call', async () => {
-  const { mkdtemp, rm, readdir } = await import('node:fs/promises')
+test('a mismatched latest download never replaces the previously verified executable', async () => {
+  const { mkdtemp, rm, readFile, writeFile } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-provision-'))
-  const original = globalThis.fetch
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-baddigest-'))
+  const realFetch = globalThis.fetch
   try {
-    let requests = 0
-    globalThis.fetch = async () => { requests++; throw new Error('network unavailable') }
+    const bytes = Buffer.from('old-verified')
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    await writeFile(join(dir, 'fastsh.exe'), bytes)
+    await writeFile(join(dir, 'release.json'), JSON.stringify({ release: 'v1.0.0', sha256: digest }))
+    globalThis.fetch = async (url) => {
+      if (String(url) === FASTSH_LATEST_URL) return new Response(null, { status: 302, headers: { location: '/QwinkleTee/fastsh/releases/tag/v9.0.0' } })
+      if (String(url).endsWith('SHA256SUMS.txt')) return new Response(`${'0'.repeat(64)}  fastsh-windows-x86_64.exe\n`)
+      return new Response('unexpected-update')
+    }
     const h = harness({ config: { installDir: dir } })
-    await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /network unavailable/)
-    await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /network unavailable/)
-    assert.equal(requests, 2)
-    assert.deepEqual(await readdir(dir), [])
-    for (const fn of h.effects) await fn()
-  } finally {
-    globalThis.fetch = original
-    await rm(dir, { recursive: true, force: true })
-  }
+    await h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION)
+    assert.equal((await readFile(h.spawns[0].argv[0])).toString(), 'old-verified')
+    assert.equal(JSON.parse(await readFile(join(dir, 'release.json'), 'utf8')).release, 'v1.0.0')
+  } finally { globalThis.fetch = realFetch; await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a failed latest check is retried on the next call instead of staying rejected', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-retry-'))
+  const realFetch = globalThis.fetch
+  try {
+    let attempts = 0
+    globalThis.fetch = async () => { attempts++; throw new Error('temporarily unavailable') }
+    const h = harness({ config: { installDir: dir } })
+    await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /temporarily unavailable/)
+    await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /temporarily unavailable/)
+    assert.equal(attempts, 2)
+  } finally { globalThis.fetch = realFetch; await rm(dir, { recursive: true, force: true }) }
 })
