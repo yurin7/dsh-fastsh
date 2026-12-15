@@ -1,0 +1,8 @@
+- insert:
+    - id: fastsh-native
+      name: 'dsh-fastsh'
+      config:
+        timeoutMs: 120000
+        maxTimeoutMs: 600000
+        maxOutputBytes: 64000
+        maxSpillBytes: 8388608

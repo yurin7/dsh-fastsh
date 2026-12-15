@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "fastsh 原生工具",
+    "description": "在 Windows 上自动安装 fastsh，并注册为 DSH 原生工具 fastsh_run 与 fastsh_run_batch。不用填写 cwd，它默认取会话工作目录；支持并行批量、超时和仅完全访问可用的保护。"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "name": "dsh-fastsh",
+  "version": "1.0.0",
+  "description": "Install fastsh automatically and use it as DSH native tools, without an MCP server.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "fastsh",
+    "windows",
+    "shell"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": "^0.3.0-rc.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yurin7/dsh-fastsh.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yurin7/dsh-fastsh/issues"
+  },
+  "homepage": "https://github.com/yurin7/dsh-fastsh#readme",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml",
+      "platforms": [
+        "win32"
+      ]
+    }
+  }
+}
