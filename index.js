@@ -18,6 +18,12 @@ const DEFAULT_MAX_SPILL_BYTES = 8 * 1024 * 1024
 const GRACE_MS = 5_000
 const RUN = 'fastsh_run'
 const RUN_BATCH = 'fastsh_run_batch'
+const FASTSH_GUIDANCE = Object.freeze({
+  section: 'tool:fastsh',
+  order: 'TOOL_PWSH',
+  text: 'fastsh_run is the default shell tool on Windows. Use it for ordinary shell commands, source searches, and text processing. Use fastsh_run_batch for several independent commands. Keep pwsh for PowerShell-specific commands, background jobs, or when the user explicitly asks for PowerShell. Use the dedicated DSH file tools for reading and editing files.',
+  retirement: 'The fastsh tools are no longer available. Use the installed DSH shell and file tools instead.',
+})
 const REQUIRED = ['tools', 'workingDirectory', 'subprocess', 'sandboxPolicy']
 
 const RESULT_SCHEMA = {
@@ -414,7 +420,8 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register({
     name: RUN,
-    description: 'Run one POSIX/bash command with fastsh: in-process built-ins (rg, fd, find, ls, sed, awk, jq, ...) or external Windows programs. Prefer fastsh_run for read-only source and log searches and use fastsh_run_batch for several independent commands. Exit codes are returned as output, not tool errors; fastsh uses 124 for a timeout. Use DSH\'s read/edit tools for file changes and pwsh for PowerShell.',
+    description: 'Run one POSIX/bash command with fastsh, the default Windows shell tool for ordinary command-line work and source or log searches. Supports fastsh built-ins (rg, fd, find, ls, sed, awk, jq, ...) and external Windows programs. Exit codes are returned as output, not errors; fastsh uses 124 for a timeout. Use the dedicated file tools for file changes, pwsh for PowerShell-specific commands, and fastsh_run_batch for independent commands.',
+    guidance: FASTSH_GUIDANCE,
     parameters: runParameters,
     output: { schema: RESULT_SCHEMA, render: renderResult },
     isConcurrencySafe: () => true,
@@ -429,7 +436,8 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register({
     name: RUN_BATCH,
-    description: 'Run several independent POSIX/bash commands in parallel with fastsh. Each command uses the same cwd and timeout; fastsh returns one combined report in command order. Use fastsh_run for a single command.',
+    description: 'Use this default Windows shell tool for several independent commands in parallel. Each command uses the same cwd and timeout; fastsh returns one combined report in command order. Use fastsh_run for a single command.',
+    guidance: FASTSH_GUIDANCE,
     parameters: batchParameters,
     output: { schema: RESULT_SCHEMA, render: renderResult },
     isConcurrencySafe: () => true,

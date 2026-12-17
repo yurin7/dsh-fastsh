@@ -52,6 +52,29 @@ test('registers two native tools with schema-valid definitions', () => {
   }
 })
 
+test('advertises fastsh as the default Windows shell without hijacking PowerShell-specific work', () => {
+  const h = harness()
+  for (const def of h.tools.values()) {
+    assert.equal(def.guidance.section, 'tool:fastsh')
+    assert.equal(def.guidance.order, 'TOOL_PWSH')
+    assert.ok(def.guidance.retirement.length > 0)
+    assert.match(def.description, /default Windows shell tool/i)
+  }
+  assert.equal(h.tools.get('fastsh_run').guidance, h.tools.get('fastsh_run_batch').guidance)
+  assert.match(h.tools.get('fastsh_run').guidance.text, /^fastsh_run is the default shell tool on Windows\./)
+  assert.match(h.tools.get('fastsh_run').guidance.text, /Keep pwsh for PowerShell-specific commands, background jobs, or when the user explicitly asks for PowerShell\./)
+  assert.match(h.tools.get('fastsh_run').guidance.text, /fastsh_run_batch for several independent commands/)
+})
+
+test('regression: native registration still includes shell-preference guidance after a plugin reload', () => {
+  for (let i = 0; i < 2; i++) {
+    const h = harness()
+    assert.equal(h.tools.get('fastsh_run').guidance.section, 'tool:fastsh')
+    assert.ok(h.tools.get('fastsh_run').guidance.text.includes('fastsh_run is the default shell tool'))
+    for (const dispose of h.effects) dispose()
+  }
+})
+
 test('run defaults cwd to the session workspace and passes argv through', async () => {
   const h = harness({ stdout: 'hello\n' })
   const value = await h.tools.get('fastsh_run').execute({ cmd: 'echo hello' }, SESSION)

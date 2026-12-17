@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "fastsh native tools",
-    "description": "Automatically installs the latest fastsh release for Windows and exposes it as the native DSH tools fastsh_run and fastsh_run_batch. Call them without cwd; it defaults to the session workspace. Parallel batches, timeouts, and full-access protection are built in."
+    "description": "Automatically installs the latest fastsh release and exposes it as the default Windows shell tools for DSH: fastsh_run, fastsh_run_batch. PowerShell remains available for PowerShell-specific commands, background jobs, and explicit requests."
   }
 }
