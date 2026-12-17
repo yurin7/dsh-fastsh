@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "fastsh native tools",
-    "description": "Automatically installs the latest fastsh release and exposes it as the default Windows shell tools for DSH: fastsh_run, fastsh_run_batch. PowerShell remains available for PowerShell-specific commands, background jobs, and explicit requests."
+    "description": "Automatically installs the latest fastsh release as the default Windows shell tools for DSH. In full-access sessions fastsh_run and fastsh_run_batch replace the visible pwsh tool; PowerShell snippets still run through fastsh, and sandboxed sessions keep pwsh."
   }
 }

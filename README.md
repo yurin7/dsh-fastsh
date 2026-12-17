@@ -31,9 +31,9 @@ No fastsh installation, version selection or separate configuration is needed. Y
 
 `cwd` defaults to the session workspace; a relative path resolves from there. The default timeout is 120 seconds (configurable maximum 600 seconds). Command output is bounded; oversized streams spill to files and the tool says where. Non-zero exits are returned as results, not tool failures. fastsh uses exit code 124 for timeouts.
 
-`fastsh_run` is presented to the model as the default Windows shell tool for ordinary commands, source searches, and text processing; `fastsh_run_batch` handles several independent commands together. The tools' model-facing descriptions and DSH guidance say so explicitly and only render while the fastsh tools are visible. `pwsh` stays installed and available for PowerShell-specific commands, background jobs, or when you ask for PowerShell. The dedicated DSH file tools still handle reading and editing.
+`fastsh_run` is DSH's default Windows shell tool for commands, source searches, and text processing; `fastsh_run_batch` handles several independent commands together. Once a fastsh binary is ready, the plugin hides the built-in `pwsh` tool for each **fully accessible** Agent, in both native and PTC modes. Hiding the tool changes what the model can see and invoke, not just what the prompt recommends. Run PowerShell snippets through fastsh, for example `pwsh -NoProfile -Command ...`. The dedicated DSH file tools still handle exact reads and edits.
 
-These tools require a DSH session in fully accessible mode, because fastsh executes outside the DSH file sandbox. Otherwise the tool call is refused and the rest of DSH is unaffected. The plugin does not hide or replace DSH's built-in filesystem tools.
+These tools require a DSH session in fully accessible mode, because fastsh executes outside the DSH file sandbox. In a sandboxed session the plugin hides `fastsh_run` and `fastsh_run_batch` instead and leaves the built-in `pwsh` available under its normal confinement. Switching the session's access mode updates the restriction; so do Agent disposal, plugin unloading, and an unavailable fastsh binary. A stale direct `pwsh` call in a fastsh-enabled full-access session is denied by a guard as well. The plugin does not change DSH's built-in filesystem tools.
 
 ## Configuration
 
@@ -61,11 +61,11 @@ The plugin never invokes `fastsh install` and never writes another applicationâ€
 
 ## Verification
 
-The automated tests use Node's built-in test runner: `node --test test.mjs`. They cover parameter schemas, shell-preference guidance, working-directory resolution, timeout and concurrency parameters, the permission guard, latest-release redirect discovery, version updates, unchanged builds, bad download digests, verified fallback, and configured executable overrides.
+The automated tests use Node's built-in test runner: `node --test test.mjs`. They cover parameter schemas, shell-preference guidance, per-Agent tool masking and mode switches in full access and sandboxed sessions, working-directory resolution, timeout and concurrency parameters, the permission guard, latest-release redirect discovery, version updates, unchanged builds, bad download digests, verified fallback, and configured executable overrides.
 
 The implementation was also exercised in an isolated DSH home without the user profileâ€™s bundles or previously installed fastsh executables: it downloaded and reported the correct SHA-256, the native tool list contained `fastsh_run` and `fastsh_run_batch`, and calls went through DSH's real tools executor in a fully accessible session with a default directory, explicit absolute and relative directories, a two-command batch, a timeout (exit 124) and a guarded workspace-write session.
 
-On this machine's desktop profile, fastsh was installed, visible to the model, and callable from both native and PTC sessions. Native sessions previously offered the tools without the fastsh-first instruction; models chose the existing `pwsh` instead. The shell-preference guidance was added and the installed bundle reloaded for verification. This is model-facing guidance, not a deterministic redirect of every ordinary shell call.
+On the development machine's desktop profile, the live PTC session's `tools.pwsh` binding became unavailable after reload and `fastsh_run` completed a command successfully. A PowerShell snippet also executed through fastsh, while a synthetic sandboxed Agent retained the restricted `pwsh` tool. Native and PTC root visibility follow the same per-Agent restriction in DSH's tool registry.
 
 ## Development
 

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "fastsh 原生工具",
-    "description": "自动安装 Windows 版 fastsh 最新正式版，并作为 DSH 默认的 Windows shell 工具 fastsh_run、fastsh_run_batch。需要 PowerShell 特有命令、后台任务或用户明确要求时仍使用 pwsh；仅完全访问会话可用。"
+    "description": "自动安装 Windows 版 fastsh 最新正式版，作为 DSH 默认的 Windows shell 工具。完全访问会话隐藏原生 pwsh，用 fastsh_run / fastsh_run_batch 执行命令，PowerShell 片段也可经 fastsh 调用；受限会话仍使用 pwsh。"
   }
 }

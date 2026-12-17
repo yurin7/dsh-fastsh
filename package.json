@@ -1,7 +1,7 @@
 {
   "name": "dsh-fastsh",
-  "version": "1.2.0",
-  "description": "Self-installing latest fastsh as the default Windows shell tools for DSH, with explicit PowerShell fallback.",
+  "version": "1.3.0",
+  "description": "Self-installing latest fastsh as DSH's default Windows shell tools, with native pwsh kept for sandboxed sessions.",
   "license": "MIT",
   "type": "module",
   "keywords": [

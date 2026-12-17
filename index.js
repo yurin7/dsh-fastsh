@@ -21,7 +21,7 @@ const RUN_BATCH = 'fastsh_run_batch'
 const FASTSH_GUIDANCE = Object.freeze({
   section: 'tool:fastsh',
   order: 'TOOL_PWSH',
-  text: 'fastsh_run is the default shell tool on Windows. Use it for ordinary shell commands, source searches, and text processing. Use fastsh_run_batch for several independent commands. Keep pwsh for PowerShell-specific commands, background jobs, or when the user explicitly asks for PowerShell. Use the dedicated DSH file tools for reading and editing files.',
+  text: 'fastsh_run is the default shell tool on Windows. Use it for shell commands, source searches, and text processing. Use fastsh_run_batch for several independent commands. For PowerShell-specific operations, invoke pwsh through fastsh_run, for example pwsh -NoProfile -Command ... . The native pwsh tool is hidden while fastsh is active in a full-access session and returns when the session is sandboxed or fastsh is unavailable. Use the dedicated DSH file tools for reading and editing files.',
   retirement: 'The fastsh tools are no longer available. Use the installed DSH shell and file tools instead.',
 })
 const REQUIRED = ['tools', 'workingDirectory', 'subprocess', 'sandboxPolicy']
@@ -301,12 +301,66 @@ export function apply(ctx, config = {}) {
   const fullAccess = (agent) => agent !== undefined
     && ctx.sandboxPolicy.resolve({ session: agent.session }).mode === 'danger-full-access'
 
+  // Both shell tools visible leaves the choice to the model, and preference text
+  // alone does not make fastsh the default. While fastsh is verified and the
+  // session has full access, remove the inherited pwsh tool for that exact
+  // Agent in both native and PTC presentations. The restriction is owned by
+  // agent.ctx and is restored on mode changes, unavailability, or disposal.
+  // In sandboxed sessions hide fastsh instead; keep pwsh and its confinement.
+  const masks = new Map()
+  let fastshReady = false
+  let agentsScope
+  const releaseMask = (agent) => {
+    const current = masks.get(agent)
+    if (current === undefined) return
+    masks.delete(agent)
+    current.dispose()
+  }
+  const syncMask = (agent) => {
+    const wanted = fullAccess(agent) ? (fastshReady ? 'pwsh' : 'none') : 'fastsh'
+    const current = masks.get(agent)
+    if (current !== undefined && current.wanted === wanted) return
+    releaseMask(agent)
+    if (wanted === 'none') return
+    // A registered binary is not trusted until it is actually runnable. Until
+    // then leave pwsh visible, so a failed download never removes both shells.
+    const deny = wanted === 'pwsh' ? ['pwsh'] : [RUN, RUN_BATCH]
+    masks.set(agent, { wanted, dispose: agent.ctx.tools.restrict({ deny }) })
+  }
+  const syncAgents = () => {
+    if (agentsScope === undefined) return
+    for (const agent of agentsScope.agents.list()) syncMask(agent)
+  }
+  ctx.inject(['agents'], (scope) => {
+    agentsScope = scope
+    const releaseAll = () => {
+      if (agentsScope === scope) agentsScope = undefined
+      for (const agent of [...masks.keys()]) releaseMask(agent)
+    }
+    scope.effect(() => releaseAll, 'fastsh-native: shell tool masks')
+    scope.on('agent/created', ({ agent }) => { syncMask(agent) }, { global: true })
+    scope.on('agent/disposed', ({ agent }) => { releaseMask(agent) }, { global: true })
+    scope.on('session/event', (session, event) => {
+      if (event.type !== 'sandbox/mode') return
+      for (const agent of scope.agents.list()) {
+        if (agent.session.id === session.id) syncMask(agent)
+      }
+    }, { global: true })
+    syncAgents()
+  })
+
   // fastsh runs as a child of the DSH Host, outside the DSH file sandbox.
-  // Keep it on full-access sessions only; every other DSH tool is unaffected.
+  // Keep it on full-access sessions only. In those sessions, deny a stale
+  // native pwsh call even though the tool restriction already hides it.
   ctx.tools.guard(({ name, agent }) => {
-    if (name !== RUN && name !== RUN_BATCH) return
-    if (!fullAccess(agent)) {
-      return 'fastsh runs outside the DSH file sandbox. Use the built-in grep, glob, or read in this session.'
+    if (name === RUN || name === RUN_BATCH) {
+      if (!fullAccess(agent)) {
+        return 'fastsh runs outside the DSH file sandbox. Use the built-in grep, glob, or read in this session.'
+      }
+      return
+    }
+    if (name === 'pwsh' && fastshReady && fullAccess(agent)) {
+      return 'fastsh is the default shell in this full-access session. Use fastsh_run instead. Run a PowerShell-specific command through fastsh_run as pwsh -NoProfile -Command ... .'
     }
   })
 
@@ -405,22 +459,40 @@ export function apply(ctx, config = {}) {
   async function binaryFor(signal) {
     const installed = await executable(signal)
     try { await stat(installed.executable) }
-    catch (error) { throw new Error(`fastsh: binary is not available at ${installed.executable}: ${error.message}`, { cause: error }) }
+    catch (error) {
+      // A previously installed executable can disappear. Show the native shell
+      // again as soon as a call discovers that fastsh can no longer start.
+      markUnavailable()
+      throw new Error(`fastsh: binary is not available at ${installed.executable}: ${error.message}`, { cause: error })
+    }
+    // A retry can turn an unavailable install into a ready shell. Remember the
+    // transition even if the plugin's initial background provisioning failed.
+    markReady()
     return installed.executable
+  }
+
+  const markReady = () => {
+    if (lifetime.signal.aborted) return
+    fastshReady = true
+    syncAgents()
+  }
+  const markUnavailable = () => {
+    if (!fastshReady) return
+    fastshReady = false
+    syncAgents()
   }
 
   // Fetch in the background when the plugin mounts. A tool call awaits the same
   // promise, so installing the bundle is enough; a network outage does not stop
-  // the rest of DSH from loading, and the next call can retry.
-  if (settings.executable === undefined) {
-    binaryFor(lifetime.signal).catch((error) => {
-      if (!lifetime.signal.aborted) logger.warn(error)
-    })
-  }
+  // the rest of DSH from loading, and the next call can retry. Keep native pwsh
+  // available until a verified binary is ready, so offline use still has a shell.
+  binaryFor(lifetime.signal).catch((error) => {
+    if (!lifetime.signal.aborted) logger.warn(error)
+  })
 
   ctx.tools.register({
     name: RUN,
-    description: 'Run one POSIX/bash command with fastsh, the default Windows shell tool for ordinary command-line work and source or log searches. Supports fastsh built-ins (rg, fd, find, ls, sed, awk, jq, ...) and external Windows programs. Exit codes are returned as output, not errors; fastsh uses 124 for a timeout. Use the dedicated file tools for file changes, pwsh for PowerShell-specific commands, and fastsh_run_batch for independent commands.',
+    description: 'Run one POSIX/bash command with fastsh, the default Windows shell tool for ordinary command-line work and source or log searches. Supports fastsh built-ins (rg, fd, find, ls, sed, awk, jq, ...) and external Windows programs. Execute a PowerShell-specific snippet as pwsh -NoProfile -Command ... . Exit codes are returned as output, not errors; fastsh uses 124 for a timeout. Use the dedicated file tools for file changes and fastsh_run_batch for independent commands.',
     guidance: FASTSH_GUIDANCE,
     parameters: runParameters,
     output: { schema: RESULT_SCHEMA, render: renderResult },

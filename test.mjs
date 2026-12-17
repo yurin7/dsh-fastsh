@@ -9,17 +9,38 @@ function harness(opts = {}) {
   const spawns = []
   const effects = []
   const logs = []
+  const listeners = new Map()
+  const agentScopes = []
+  const state = { mode: opts.mode ?? 'danger-full-access' }
+  const liveAgents = [...(opts.agents ?? [])]
+  const emit = (event, ...args) => {
+    for (const listener of listeners.get(event) ?? []) listener(...args)
+  }
+  const createAgentScope = () => {
+    const scope = {
+      agents: { list: () => [...liveAgents], get: (id) => liveAgents.find((agent) => agent.session.id === id) },
+      effect(fn) { const dispose = fn(); effects.push(dispose); return dispose },
+      on(event, listener) { (listeners.get(event) ?? listeners.set(event, []).get(event)).push(listener); return () => {} },
+    }
+    agentScopes.push(scope)
+    return scope
+  }
   const logsObject = { info: (...x) => logs.push(['info', ...x]), warn: (...x) => logs.push(['warn', ...x]), error: (...x) => logs.push(['error', ...x]), debug: () => {} }
   const ctx = {
     get(service) { return service in ctx ? ctx[service] : undefined },
     logger() { return logsObject },
     effect(fn) { effects.push(fn()) },
+    inject(dependencies, fn) {
+      assert.deepEqual(dependencies, ['agents'])
+      if (opts.agents === undefined) return
+      return fn(createAgentScope())
+    },
     tools: {
       register(def) { tools.set(def.name, def); return () => tools.delete(def.name) },
       guard(fn) { guards.push(fn); return () => {} },
     },
     workingDirectory: { async ensure() { return 'C:\\ws' } },
-    sandboxPolicy: { resolve() { return { mode: opts.mode ?? 'danger-full-access' } } },
+    sandboxPolicy: { resolve() { return { mode: state.mode } } },
     subprocess: {
       spawn(spec) {
         spawns.push(spec)
@@ -35,8 +56,117 @@ function harness(opts = {}) {
     },
   }
   apply(ctx, opts.config ?? { executable: process.env.SystemRoot + '\\System32\\choice.exe' })
-  return { ctx, tools, guards, spawns, effects, logs }
+  return { ctx, tools, guards, spawns, effects, logs, state, liveAgents, emit, agentScopes }
 }
+
+function agentWithRestrictions(id = 'session-1') {
+  const restrictions = []
+  const agent = {
+    session: { id },
+    ctx: { tools: { restrict(filter) {
+      const item = { filter, disposed: false, dispose() {
+        if (item.disposed) return
+        item.disposed = true
+        restrictions.splice(restrictions.indexOf(item), 1)
+      } }
+      restrictions.push(item)
+      return item.dispose
+    } } },
+  }
+  return { agent, restrictions }
+}
+
+async function whenReady() {
+  // fs.stat is promise-backed for the configured test executable.
+  await new Promise((resolve) => setTimeout(resolve, 25))
+}
+
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 25))
+
+test('full-access: hides native pwsh for each Agent once fastsh is runnable; leaves other utilities alone', async () => {
+  const first = agentWithRestrictions('session-a')
+  const second = agentWithRestrictions('session-b')
+  const h = harness({ agents: [first.agent, second.agent] })
+  await settle()
+  assert.deepEqual(first.restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+  assert.deepEqual(second.restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+  assert.deepEqual([...h.tools.keys()].sort(), ['fastsh_run', 'fastsh_run_batch'])
+  // Tool calls still work after adding the mask.
+  const value = await h.tools.get('fastsh_run').execute({ cmd: 'echo hello' }, SESSION)
+  assert.equal(value.exitCode, 0)
+  assert.equal(second.restrictions.length, 1, 're-sync does not duplicate the mask')
+})
+
+test('sandboxed sessions: hides fastsh but leaves native pwsh visible for confined work', async () => {
+  const { agent, restrictions } = agentWithRestrictions()
+  const h = harness({ agents: [agent], mode: 'workspace-write' })
+  await settle()
+  assert.deepEqual(restrictions.map((r) => r.filter), [{ deny: ['fastsh_run', 'fastsh_run_batch'] }])
+  assert.equal(h.guards[0]({ name: 'fastsh_run', agent }), 'fastsh runs outside the DSH file sandbox. Use the built-in grep, glob, or read in this session.')
+  assert.equal(h.guards[0]({ name: 'pwsh', agent }), undefined)
+})
+
+test('mode switches replace the mask and stale native calls are rejected in both directions', async () => {
+  const { agent, restrictions } = agentWithRestrictions()
+  const h = harness({ agents: [agent] })
+  await settle()
+  assert.deepEqual(restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+  assert.match(h.guards[0]({ name: 'pwsh', agent }), /fastsh is the default shell in this full-access session/)
+  assert.equal(h.guards[0]({ name: 'fastsh_run', agent }), undefined)
+  h.state.mode = 'workspace-write'
+  h.emit('session/event', agent.session, { type: 'sandbox/mode' })
+  assert.deepEqual(restrictions.map((r) => r.filter), [{ deny: ['fastsh_run', 'fastsh_run_batch'] }])
+  assert.match(h.guards[0]({ name: 'fastsh_run', agent }), /outside the DSH file sandbox/)
+  assert.equal(h.guards[0]({ name: 'pwsh', agent }), undefined)
+  h.state.mode = 'danger-full-access'
+  h.emit('session/event', agent.session, { type: 'sandbox/mode' })
+  assert.deepEqual(restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+})
+
+test('agent disposal and plugin unload release the masks without touching real tools', async () => {
+  const { agent, restrictions } = agentWithRestrictions()
+  const h = harness({ agents: [agent] })
+  await settle()
+  assert.equal(restrictions.length, 1)
+  h.emit('agent/disposed', { agent })
+  assert.equal(restrictions.length, 0)
+  const fresh = agentWithRestrictions('session-fresh')
+  h.liveAgents.push(fresh.agent)
+  h.emit('agent/created', { agent: fresh.agent })
+  assert.equal(fresh.restrictions.length, 1)
+  for (const dispose of h.effects) if (typeof dispose === 'function') dispose()
+  assert.equal(fresh.restrictions.length, 0)
+})
+
+test('an unavailable fastsh executable never hides the last working shell', async () => {
+  const { agent, restrictions } = agentWithRestrictions()
+  const h = harness({ agents: [agent], config: { executable: 'C:\\missing-fastsh-for-test\\fastsh.exe' } })
+  await settle()
+  assert.equal(restrictions.length, 0)
+  assert.equal(h.guards[0]({ name: 'pwsh', agent }), undefined)
+  await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /binary is not available/)
+  assert.equal(restrictions.length, 0)
+})
+
+test('restores native pwsh if a previously working fastsh binary disappears', async () => {
+  const { mkdtemp, rm, copyFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fastsh-missing-'))
+  try {
+    const executable = join(dir, 'fastsh.exe')
+    await copyFile(process.env.SystemRoot + '\\System32\\choice.exe', executable)
+    const { agent, restrictions } = agentWithRestrictions()
+    const h = harness({ agents: [agent], config: { executable } })
+    await settle()
+    assert.deepEqual(restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+    await rm(executable)
+    await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 'echo x' }, SESSION), /binary is not available/)
+    assert.equal(restrictions.length, 0)
+    assert.equal(h.guards[0]({ name: 'pwsh', agent }), undefined)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
 
 const SIGNAL = new AbortController().signal
 const SESSION = { signal: SIGNAL, agent: { session: {} } }
@@ -62,7 +192,8 @@ test('advertises fastsh as the default Windows shell without hijacking PowerShel
   }
   assert.equal(h.tools.get('fastsh_run').guidance, h.tools.get('fastsh_run_batch').guidance)
   assert.match(h.tools.get('fastsh_run').guidance.text, /^fastsh_run is the default shell tool on Windows\./)
-  assert.match(h.tools.get('fastsh_run').guidance.text, /Keep pwsh for PowerShell-specific commands, background jobs, or when the user explicitly asks for PowerShell\./)
+  assert.match(h.tools.get('fastsh_run').guidance.text, /invoke pwsh through fastsh_run, for example pwsh -NoProfile -Command/)
+  assert.match(h.tools.get('fastsh_run').guidance.text, /native pwsh tool is hidden while fastsh is active in a full-access session/)
   assert.match(h.tools.get('fastsh_run').guidance.text, /fastsh_run_batch for several independent commands/)
 })
 
