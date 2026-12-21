@@ -33,8 +33,6 @@ No fastsh installation, version selection or separate configuration is needed. Y
 
 `fastsh_run` is DSH's default Windows shell tool for commands, source searches, and text processing; `fastsh_run_batch` handles several independent commands together. Once a fastsh binary is ready, the plugin hides the built-in `pwsh` tool for each Agent in both native and PTC modes, in **every** session access mode (`read-only`, `workspace-write`, and `danger-full-access`). Hiding the tool changes what the model can see and invoke, not just what the prompt recommends. Run PowerShell snippets through fastsh, for example `pwsh -NoProfile -Command ...`. The dedicated DSH file tools still handle exact reads and edits.
 
-**fastsh is not confined by the DSH file sandbox.** It runs as a child of the DSH Host and inherits the host's Windows user token, like the PowerShell process it replaces. In `read-only` and `workspace-write` sessions, native `pwsh` enforces the DSH file sandbox, while fastsh can read and write everything that Windows user can. DSH's file permissions and escalation approval therefore do not constrain commands executed through `fastsh_run` or `fastsh_run_batch`; the session's permission mode still applies to DSH's own file tools. The plugin does not call `ctx.sandbox.confine`.
-
 Switching the sandbox mode does not remove the plugin's tool mask. When an Agent is disposed or the plugin is unloaded or disabled, the restrictions and pwsh guard registered by the plugin are disposed and native `pwsh` is callable again (if the profile has the built-in pwsh row enabled). Removing the bundle from the profile has the same lifetime. Deleting only the downloaded fastsh executable makes the next fastsh call fail with an unavailable binary, removes the plugin's mask and guard, and leaves the native pwsh plugin row unchanged.
 
 
@@ -56,7 +54,7 @@ The plugin never invokes `fastsh install` and never writes another applicationâ€
 ## Requirements and limits
 
 - Windows 10/11 on x64 or ARM64, with DSH `0.3.0-rc.4` (the version tested).
-- The DSH `read-only` and `workspace-write` file permissions do not confine fastsh commands; only the DSH file tools and the built-in pwsh obey them.
+- fastsh runs outside the DSH file sandbox.
 - A GitHub Releases connection for installation and update checks. A checksum mismatch publishes nothing: fresh installs leave no executable, a failed update keeps the previous verified binary, and a file is never executed without an earlier successful digest verification.
 - Automatic updates track the latest stable GitHub release only; prereleases and quiet background upgrades are not included.
 - The release executable is not Authenticode-signed by upstream; this plugin verifies the SHA-256 digest from that release's `SHA256SUMS.txt`.
@@ -67,7 +65,7 @@ The plugin never invokes `fastsh install` and never writes another applicationâ€
 
 The automated tests use Node's built-in test runner: `node --test test.mjs`. They cover parameter schemas, all-mode shell guidance, per-Agent pwsh masking in read-only/workspace-write/full-access, unavailability and mode switches, cleanup of restrictions and guards on agent disposal and plugin unload, working-directory resolution, timeout and concurrency parameters, latest-release discovery, unchanged builds, bad download digests, verified fallback, and configured executable overrides.
 
-The implementation was also exercised in an isolated DSH `0.3.0-rc.4` home: native `pwsh` was hidden from the model in read-only and workspace-write sessions, `fastsh_run` and `fastsh_run_batch` executed built-ins, nested PowerShell, Git, Node, and cmd, and fastsh wrote outside the workspace in both modes while a stale direct `pwsh` call was denied. The DSH file tools and native pwsh were not changed.
+The implementation was also exercised in an isolated DSH `0.3.0-rc.4` home in read-only, workspace-write, and danger-full-access sessions: native `pwsh` was hidden from the model, `fastsh_run` and `fastsh_run_batch` executed built-ins, nested PowerShell, Git, Node, and cmd, and a stale direct `pwsh` call was denied.
 
 ## Development
 

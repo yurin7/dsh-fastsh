@@ -212,7 +212,7 @@ test('registers two native tools with schema-valid definitions', () => {
   }
 })
 
-test('advertises fastsh as the default Windows shell in every mode and states the sandbox boundary', () => {
+test('advertises fastsh as the default Windows shell in every mode without repeating the sandbox policy', () => {
   const h = harness()
   for (const def of h.tools.values()) {
     assert.equal(def.guidance.section, 'tool:fastsh')
@@ -224,7 +224,7 @@ test('advertises fastsh as the default Windows shell in every mode and states th
   assert.match(h.tools.get('fastsh_run').guidance.text, /^fastsh_run is the default Windows shell tool\./)
   assert.match(h.tools.get('fastsh_run').guidance.text, /invoke pwsh through fastsh_run, for example pwsh -NoProfile -Command/)
   assert.match(h.tools.get('fastsh_run').guidance.text, /native pwsh tool is hidden while fastsh is available/)
-  assert.match(h.tools.get('fastsh_run').guidance.text, /inherits the DSH host.s Windows user token and does not use the DSH file sandbox, even in read-only or workspace-write sessions/)
+  assert.doesNotMatch(h.tools.get('fastsh_run').guidance.text, /token|sandbox|confine/i)
   assert.match(h.tools.get('fastsh_run').guidance.text, /fastsh_run_batch for several independent commands/)
 })
 

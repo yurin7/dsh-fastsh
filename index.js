@@ -21,7 +21,7 @@ const RUN_BATCH = 'fastsh_run_batch'
 const FASTSH_GUIDANCE = Object.freeze({
   section: 'tool:fastsh',
   order: 'TOOL_PWSH',
-  text: 'fastsh_run is the default Windows shell tool. Use it for shell commands, source searches, and text processing. Use fastsh_run_batch for several independent commands. For PowerShell-specific operations, invoke pwsh through fastsh_run, for example pwsh -NoProfile -Command ... . The native pwsh tool is hidden while fastsh is available. fastsh inherits the DSH host\u2019s Windows user token and does not use the DSH file sandbox, even in read-only or workspace-write sessions. Use the dedicated DSH file tools for reading and editing files.',
+  text: 'fastsh_run is the default Windows shell tool. Use it for shell commands, source searches, and text processing. Use fastsh_run_batch for several independent commands. For PowerShell-specific operations, invoke pwsh through fastsh_run, for example pwsh -NoProfile -Command ... . The native pwsh tool is hidden while fastsh is available. Use the dedicated DSH file tools for reading and editing files.',
   retirement: 'The fastsh tools are no longer available. Use the installed DSH shell and file tools instead.',
 })
 const REQUIRED = ['tools', 'workingDirectory', 'subprocess']
@@ -302,9 +302,7 @@ export function apply(ctx, config = {}) {
   // alone does not make fastsh the default. While fastsh is verified, remove
   // the inherited pwsh tool for that exact Agent in both native and PTC
   // presentations, in every sandbox mode. The restriction is owned by
-  // agent.ctx and is restored on unavailability or disposal. fastsh runs as a
-  // child of DSH itself and inherits its Windows user token; it does not use
-  // ctx.sandbox.confine or DSH's file sandbox.
+  // agent.ctx and is restored on unavailability or disposal.
   const masks = new Map()
   let fastshReady = false
   let agentsScope

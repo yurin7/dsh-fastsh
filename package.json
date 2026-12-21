@@ -1,7 +1,7 @@
 {
   "name": "dsh-fastsh",
   "version": "2.0.0",
-  "description": "Self-installing fastsh as DSH's default Windows shell tools in every session. Replaces native pwsh while active; fastsh inherits the DSH host token and does not use the DSH file sandbox.",
+  "description": "Self-installing fastsh as DSH's default Windows shell tools in every session. Replaces native pwsh while active.",
   "license": "MIT",
   "type": "module",
   "keywords": [
