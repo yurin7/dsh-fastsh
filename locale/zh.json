@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "fastsh 原生工具",
-    "description": "自动安装 Windows 版 fastsh 最新正式版，作为 DSH 默认的 Windows shell 工具。完全访问会话隐藏原生 pwsh，用 fastsh_run / fastsh_run_batch 执行命令，PowerShell 片段也可经 fastsh 调用；受限会话仍使用 pwsh。"
+    "description": "自动安装 Windows 版 fastsh 最新正式版，作为 DSH 所有会话默认的 Windows shell 工具。隐藏原生 pwsh，用 fastsh_run / fastsh_run_batch 执行命令，PowerShell 片段也可经 fastsh 调用。fastsh 继承 DSH 宿主进程的 Windows 用户令牌，不套用 DSH 文件沙箱，包括 read-only 和 workspace-write 会话。"
   }
 }

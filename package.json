@@ -1,7 +1,7 @@
 {
   "name": "dsh-fastsh",
-  "version": "1.3.0",
-  "description": "Self-installing latest fastsh as DSH's default Windows shell tools, with native pwsh kept for sandboxed sessions.",
+  "version": "2.0.0",
+  "description": "Self-installing fastsh as DSH's default Windows shell tools in every session. Replaces native pwsh while active; fastsh inherits the DSH host token and does not use the DSH file sandbox.",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -29,7 +29,7 @@
   ],
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.4"
   },
   "repository": {
     "type": "git",

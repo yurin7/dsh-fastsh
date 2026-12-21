@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 export const name = 'fastsh-native'
-export const inject = ['tools', 'workingDirectory', 'subprocess', 'sandboxPolicy']
+export const inject = ['tools', 'workingDirectory', 'subprocess']
 
 export const FASTSH_LATEST_URL = 'https://github.com/QwinkleTee/fastsh/releases/latest'
 export const FASTSH_DOWNLOAD_BASE = 'https://github.com/QwinkleTee/fastsh/releases/download'
@@ -21,10 +21,10 @@ const RUN_BATCH = 'fastsh_run_batch'
 const FASTSH_GUIDANCE = Object.freeze({
   section: 'tool:fastsh',
   order: 'TOOL_PWSH',
-  text: 'fastsh_run is the default shell tool on Windows. Use it for shell commands, source searches, and text processing. Use fastsh_run_batch for several independent commands. For PowerShell-specific operations, invoke pwsh through fastsh_run, for example pwsh -NoProfile -Command ... . The native pwsh tool is hidden while fastsh is active in a full-access session and returns when the session is sandboxed or fastsh is unavailable. Use the dedicated DSH file tools for reading and editing files.',
+  text: 'fastsh_run is the default Windows shell tool. Use it for shell commands, source searches, and text processing. Use fastsh_run_batch for several independent commands. For PowerShell-specific operations, invoke pwsh through fastsh_run, for example pwsh -NoProfile -Command ... . The native pwsh tool is hidden while fastsh is available. fastsh inherits the DSH host\u2019s Windows user token and does not use the DSH file sandbox, even in read-only or workspace-write sessions. Use the dedicated DSH file tools for reading and editing files.',
   retirement: 'The fastsh tools are no longer available. Use the installed DSH shell and file tools instead.',
 })
-const REQUIRED = ['tools', 'workingDirectory', 'subprocess', 'sandboxPolicy']
+const REQUIRED = ['tools', 'workingDirectory', 'subprocess']
 
 const RESULT_SCHEMA = {
   type: 'object',
@@ -298,34 +298,28 @@ export function apply(ctx, config = {}) {
     ? async () => ({ executable: settings.executable, source: 'configured' })
     : provision(settings, logger)
 
-  const fullAccess = (agent) => agent !== undefined
-    && ctx.sandboxPolicy.resolve({ session: agent.session }).mode === 'danger-full-access'
-
   // Both shell tools visible leaves the choice to the model, and preference text
-  // alone does not make fastsh the default. While fastsh is verified and the
-  // session has full access, remove the inherited pwsh tool for that exact
-  // Agent in both native and PTC presentations. The restriction is owned by
-  // agent.ctx and is restored on mode changes, unavailability, or disposal.
-  // In sandboxed sessions hide fastsh instead; keep pwsh and its confinement.
+  // alone does not make fastsh the default. While fastsh is verified, remove
+  // the inherited pwsh tool for that exact Agent in both native and PTC
+  // presentations, in every sandbox mode. The restriction is owned by
+  // agent.ctx and is restored on unavailability or disposal. fastsh runs as a
+  // child of DSH itself and inherits its Windows user token; it does not use
+  // ctx.sandbox.confine or DSH's file sandbox.
   const masks = new Map()
   let fastshReady = false
   let agentsScope
   const releaseMask = (agent) => {
-    const current = masks.get(agent)
-    if (current === undefined) return
+    const dispose = masks.get(agent)
+    if (dispose === undefined) return
     masks.delete(agent)
-    current.dispose()
+    dispose()
   }
   const syncMask = (agent) => {
-    const wanted = fullAccess(agent) ? (fastshReady ? 'pwsh' : 'none') : 'fastsh'
-    const current = masks.get(agent)
-    if (current !== undefined && current.wanted === wanted) return
-    releaseMask(agent)
-    if (wanted === 'none') return
     // A registered binary is not trusted until it is actually runnable. Until
     // then leave pwsh visible, so a failed download never removes both shells.
-    const deny = wanted === 'pwsh' ? ['pwsh'] : [RUN, RUN_BATCH]
-    masks.set(agent, { wanted, dispose: agent.ctx.tools.restrict({ deny }) })
+    if (!fastshReady) { releaseMask(agent); return }
+    if (masks.has(agent)) return
+    masks.set(agent, agent.ctx.tools.restrict({ deny: ['pwsh'] }))
   }
   const syncAgents = () => {
     if (agentsScope === undefined) return
@@ -340,27 +334,16 @@ export function apply(ctx, config = {}) {
     scope.effect(() => releaseAll, 'fastsh-native: shell tool masks')
     scope.on('agent/created', ({ agent }) => { syncMask(agent) }, { global: true })
     scope.on('agent/disposed', ({ agent }) => { releaseMask(agent) }, { global: true })
-    scope.on('session/event', (session, event) => {
-      if (event.type !== 'sandbox/mode') return
-      for (const agent of scope.agents.list()) {
-        if (agent.session.id === session.id) syncMask(agent)
-      }
-    }, { global: true })
     syncAgents()
   })
 
-  // fastsh runs as a child of the DSH Host, outside the DSH file sandbox.
-  // Keep it on full-access sessions only. In those sessions, deny a stale
-  // native pwsh call even though the tool restriction already hides it.
-  ctx.tools.guard(({ name, agent }) => {
-    if (name === RUN || name === RUN_BATCH) {
-      if (!fullAccess(agent)) {
-        return 'fastsh runs outside the DSH file sandbox. Use the built-in grep, glob, or read in this session.'
-      }
-      return
-    }
-    if (name === 'pwsh' && fastshReady && fullAccess(agent)) {
-      return 'fastsh is the default shell in this full-access session. Use fastsh_run instead. Run a PowerShell-specific command through fastsh_run as pwsh -NoProfile -Command ... .'
+  // A stale native pwsh call can still reach the registry during the step
+  // that installed the mask (notably from a PTC program). Deny it in every
+  // mode while fastsh is ready. This guard is registered through ctx and is
+  // removed with the plugin; native pwsh is then callable again.
+  ctx.tools.guard(({ name }) => {
+    if (name === 'pwsh' && fastshReady) {
+      return 'fastsh is the default shell in this session. Use fastsh_run instead. Run a PowerShell-specific command through fastsh_run as pwsh -NoProfile -Command ... .'
     }
   })
 

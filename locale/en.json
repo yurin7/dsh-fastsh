@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "fastsh native tools",
-    "description": "Automatically installs the latest fastsh release as the default Windows shell tools for DSH. In full-access sessions fastsh_run and fastsh_run_batch replace the visible pwsh tool; PowerShell snippets still run through fastsh, and sandboxed sessions keep pwsh."
+    "description": "Automatically installs the latest fastsh release as the default Windows shell tools for DSH in every session. fastsh_run and fastsh_run_batch replace the visible pwsh tool; PowerShell snippets still run through fastsh. fastsh inherits the DSH host Windows user token and bypasses DSH file-sandbox restrictions, including in read-only and workspace-write sessions."
   }
 }
