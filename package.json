@@ -1,6 +1,6 @@
 {
   "name": "dsh-fastsh",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Self-installing fastsh as DSH's default Windows shell tools in every session. Replaces native pwsh while active.",
   "license": "MIT",
   "type": "module",
@@ -29,7 +29,7 @@
   ],
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.4.0-rc.1"
   },
   "repository": {
     "type": "git",
