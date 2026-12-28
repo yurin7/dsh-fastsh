@@ -53,7 +53,7 @@ The plugin never invokes `fastsh install` and never writes another applicationâ€
 
 ## Requirements and limits
 
-- Windows 10/11 on x64 or ARM64, with DSH `0.4.0-rc.1` (the version tested).
+- Windows 10/11 on x64 or ARM64, with DSH `3.0` or later (`engines.dsh`: `>=3.0`).
 - fastsh runs outside the DSH file sandbox.
 - A GitHub Releases connection for installation and update checks. A checksum mismatch publishes nothing: fresh installs leave no executable, a failed update keeps the previous verified binary, and a file is never executed without an earlier successful digest verification.
 - Automatic updates track the latest stable GitHub release only; prereleases and quiet background upgrades are not included.
@@ -67,7 +67,7 @@ The automated tests use Node's built-in test runner: `node --test test.mjs`. The
 
 The implementation was also exercised in an isolated DSH `0.3.0-rc.4` home in read-only, workspace-write, and danger-full-access sessions: native `pwsh` was hidden from the model, `fastsh_run` and `fastsh_run_batch` executed built-ins, nested PowerShell, Git, Node, and cmd, and a stale direct `pwsh` call was denied.
 
-Under DSH `0.4.0-rc.1`, the plugin was re-verified to load and both tools ran.
+DSH `0.4.0-rc.1` was also tested: the plugin loaded and both tools ran. That version is below the new `>=3.0` compatibility range, so this manifest does not declare it supported. DSH 3.0 has not been available for runtime verification here.
 
 ## Development
 
