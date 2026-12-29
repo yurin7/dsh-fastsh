@@ -33,6 +33,8 @@ No fastsh installation, version selection or separate configuration is needed. Y
 
 `fastsh_run` is DSH's default Windows shell tool for commands, source searches, and text processing; `fastsh_run_batch` handles several independent commands together. Once a fastsh binary is ready, the plugin hides the built-in `pwsh` tool for each Agent in both native and PTC modes, in **every** session access mode (`read-only`, `workspace-write`, and `danger-full-access`). Hiding the tool changes what the model can see and invoke, not just what the prompt recommends. Run PowerShell snippets through fastsh, for example `pwsh -NoProfile -Command ...`. The dedicated DSH file tools still handle exact reads and edits.
 
+`tools.restrict()` masks inherited tools only. A preset plugin can register its own `pwsh` copy in an Agent's scope (for example `dsh-claude-preset` rewrites tool descriptions per Agent); while that copy is visible, the plugin also filters the Agent's tool view with a read-only host registry. The filter is removed with the Agent or the plugin. When another plugin already occupies that Agent's host registry, or `exec-host-policy` is active, only the restriction applies and the Agent-scoped copy may stay visible; the guard still denies calls to `pwsh`.
+
 Switching the sandbox mode does not remove the plugin's tool mask. When an Agent is disposed or the plugin is unloaded or disabled, the restrictions and pwsh guard registered by the plugin are disposed and native `pwsh` is callable again (if the profile has the built-in pwsh row enabled). Removing the bundle from the profile has the same lifetime. Deleting only the downloaded fastsh executable makes the next fastsh call fail with an unavailable binary, removes the plugin's mask and guard, and leaves the native pwsh plugin row unchanged.
 
 
@@ -63,7 +65,7 @@ The plugin never invokes `fastsh install` and never writes another applicationâ€
 
 ## Verification
 
-The automated tests use Node's built-in test runner: `node --test test.mjs`. They cover parameter schemas, all-mode shell guidance, per-Agent pwsh masking in read-only/workspace-write/full-access, unavailability and mode switches, cleanup of restrictions and guards on agent disposal and plugin unload, working-directory resolution, timeout and concurrency parameters, latest-release discovery, unchanged builds, bad download digests, verified fallback, and configured executable overrides.
+The automated tests use Node's built-in test runner: `node --test test.mjs`. They cover parameter schemas, all-mode shell guidance, per-Agent pwsh masking in read-only/workspace-write/full-access, hiding an Agent-scoped pwsh shadow through the host registry filter and restoring it on disposal or unload, the fallback when a host registry is already occupied or execution hosts are active, unavailability and mode switches, cleanup of restrictions and guards on agent disposal and plugin unload, working-directory resolution, timeout and concurrency parameters, latest-release discovery, unchanged builds, bad download digests, verified fallback, and configured executable overrides.
 
 The implementation was also exercised in an isolated DSH `0.3.0-rc.4` home in read-only, workspace-write, and danger-full-access sessions: native `pwsh` was hidden from the model, `fastsh_run` and `fastsh_run_batch` executed built-ins, nested PowerShell, Git, Node, and cmd, and a stale direct `pwsh` call was denied.
 

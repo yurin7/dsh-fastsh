@@ -312,12 +312,51 @@ export function apply(ctx, config = {}) {
     masks.delete(agent)
     dispose()
   }
+  // A preset plugin may shadow pwsh into the Agent's own scope to rewrite its
+  // description (dsh-claude-preset does this). tools.restrict() masks only
+  // inherited tools, so that own registration stays visible. A read-only host
+  // registry filters the scope's tool view without touching the registration,
+  // and is dropped with the Agent or the plugin.
+  const pwshHiddenRegistry = () => {
+    let source
+    return {
+      register() { throw new Error('fastsh-native: the shell filter registry is read-only') },
+      include(registry) { source = registry; return () => { if (source === registry) source = undefined } },
+      get(name, scope) {
+        if (name === 'pwsh' || source === undefined) return undefined
+        return source.get(name, scope)
+      },
+      getAll(scope) {
+        return source === undefined ? [] : source.getAll(scope).filter((tool) => tool.name !== 'pwsh')
+      },
+    }
+  }
+  const pwshVisible = (agent) => {
+    try { return agent.ctx.tools.getAll(agent).some((tool) => tool.name === 'pwsh') }
+    catch { return false }
+  }
+  const usesExecHosts = (agent) => typeof agent.ctx.get === 'function' && agent.ctx.get('execHostPolicy') !== undefined
   const syncMask = (agent) => {
     // A registered binary is not trusted until it is actually runnable. Until
     // then leave pwsh visible, so a failed download never removes both shells.
     if (!fastshReady) { releaseMask(agent); return }
     if (masks.has(agent)) return
-    masks.set(agent, agent.ctx.tools.restrict({ deny: ['pwsh'] }))
+    const disposers = [agent.ctx.tools.restrict({ deny: ['pwsh'] })]
+    if (typeof agent.ctx.tools.setHosts === 'function' && pwshVisible(agent) && !usesExecHosts(agent)) {
+      try {
+        disposers.unshift(agent.ctx.tools.setHosts(pwshHiddenRegistry()))
+      } catch (error) {
+        logger.warn('fastsh-native: could not hide the Agent-scoped pwsh registration; native pwsh stays visible. %s', error instanceof Error ? error.message : String(error))
+      }
+    }
+    let disposed = false
+    masks.set(agent, () => {
+      if (disposed) return
+      disposed = true
+      for (const dispose of disposers) {
+        try { dispose() } catch (error) { logger.warn('fastsh-native: failed to release a shell tool mask. %s', error instanceof Error ? error.message : String(error)) }
+      }
+    })
   }
   const syncAgents = () => {
     if (agentsScope === undefined) return

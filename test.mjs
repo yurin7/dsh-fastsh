@@ -95,6 +95,62 @@ function agentWithRestrictions(id = 'session-1') {
   return { agent, restrictions }
 }
 
+function agentWithShadowedPwsh(id = 'session-shadow', opts = {}) {
+  const own = new Map([
+    ['pwsh', { name: 'pwsh', description: 'shadowed' }],
+    ['read', { name: 'read', description: 'shadowed' }],
+  ])
+  const inherited = new Map([
+    ['pwsh', { name: 'pwsh', description: 'preset' }],
+    ['read', { name: 'read', description: 'preset' }],
+    ['fastsh_run', { name: 'fastsh_run' }],
+    ['fastsh_run_batch', { name: 'fastsh_run_batch' }],
+  ])
+  const restrictions = []
+  let hosts
+  const visible = () => {
+    const names = new Map(inherited)
+    for (const { filter } of restrictions) for (const name of filter.deny ?? []) if (!own.has(name)) names.delete(name)
+    for (const [name, def] of own) names.set(name, def)
+    return names
+  }
+  const source = { get: (name) => visible().get(name), getAll: () => [...visible().values()] }
+  const tools = {
+    restrict(filter) {
+      const item = { filter, disposed: false, dispose() {
+        if (item.disposed) return
+        item.disposed = true
+        restrictions.splice(restrictions.indexOf(item), 1)
+      } }
+      restrictions.push(item)
+      return item.dispose
+    },
+    setHosts(registry) {
+      if (opts.hostRegistryTaken === true) throw new Error('Only one tool host registry may be set in each scope')
+      if (hosts !== undefined) throw new Error('Only one tool host registry may be set in each scope')
+      const remove = registry.include(source)
+      const entry = { registry }
+      hosts = entry
+      return () => {
+        if (hosts !== entry) return
+        hosts = undefined
+        remove()
+      }
+    },
+    get(name, scope) { return hosts === undefined ? source.get(name) : hosts.registry.get(name, scope) },
+    getAll(scope) { return hosts === undefined ? source.getAll() : hosts.registry.getAll(scope) },
+  }
+  const services = opts.services ?? {}
+  const agent = {
+    session: { id },
+    ctx: {
+      tools,
+      get(service) { return services[service] },
+    },
+  }
+  return { agent, restrictions, tools, visible: () => tools.getAll(agent).map((tool) => tool.name).sort(), hostRegistry: () => hosts?.registry }
+}
+
 async function whenReady() {
   // fs.stat is promise-backed for the configured test executable.
   await new Promise((resolve) => setTimeout(resolve, 25))
@@ -167,6 +223,59 @@ test('agent disposal and plugin unload release restrictions and guards so native
   assert.equal(fresh.restrictions.length, 0)
   assert.equal(h.tools.size, 0)
   assert.equal(h.guards.length, 0)
+})
+
+test('hides a pwsh registration shadowed into the Agent scope while keeping other tools and the restriction', async () => {
+  const s = agentWithShadowedPwsh()
+  const h = harness({ agents: [s.agent] })
+  await settle()
+  assert.deepEqual(s.restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+  assert.equal(s.hostRegistry() !== undefined, true)
+  assert.deepEqual(s.visible(), ['fastsh_run', 'fastsh_run_batch', 'read'])
+  assert.equal(s.tools.get('pwsh', s.agent), undefined)
+  assert.equal(s.tools.get('read', s.agent).name, 'read')
+  assert.throws(() => s.hostRegistry().register({ name: 'x' }), /read-only/)
+  // Tool calls still work while the filter is installed.
+  const value = await h.tools.get('fastsh_run').execute({ cmd: 'echo hello' }, SESSION)
+  assert.equal(value.exitCode, 0)
+  // Disposing the Agent restores the shadowed registration.
+  h.emit('agent/disposed', { agent: s.agent })
+  assert.equal(s.hostRegistry(), undefined)
+  assert.equal(s.restrictions.length, 0)
+  assert.equal(s.visible().includes('pwsh'), true)
+})
+
+test('plugin unload removes the Agent-scoped filter and restores pwsh', async () => {
+  const s = agentWithShadowedPwsh()
+  const h = harness({ agents: [s.agent] })
+  await settle()
+  assert.equal(s.visible().includes('pwsh'), false)
+  h.dispose()
+  assert.equal(s.hostRegistry(), undefined)
+  assert.equal(s.restrictions.length, 0)
+  assert.equal(s.visible().includes('pwsh'), true)
+})
+
+test('keeps the restriction alone when another host registry already occupies the Agent scope', async () => {
+  const s = agentWithShadowedPwsh('session-taken', { hostRegistryTaken: true })
+  const h = harness({ agents: [s.agent] })
+  await settle()
+  assert.deepEqual(s.restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+  assert.equal(s.hostRegistry(), undefined)
+  assert.ok(h.logs.some(([level, message]) => level === 'warn' && /could not hide the Agent-scoped pwsh registration/.test(message)))
+  const value = await h.tools.get('fastsh_run').execute({ cmd: 'echo hello' }, SESSION)
+  assert.equal(value.exitCode, 0)
+  h.dispose()
+  assert.equal(s.restrictions.length, 0)
+})
+
+test('does not replace the execution-host tool registry when exec-host-policy is active', async () => {
+  const s = agentWithShadowedPwsh('session-hosts', { services: { execHostPolicy: {} } })
+  const h = harness({ agents: [s.agent] })
+  await settle()
+  assert.deepEqual(s.restrictions.map((r) => r.filter), [{ deny: ['pwsh'] }])
+  assert.equal(s.hostRegistry(), undefined)
+  h.dispose()
 })
 
 test('an unavailable fastsh executable never hides the last working shell', async () => {
