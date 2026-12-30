@@ -71,8 +71,6 @@ The automated tests use Node's built-in test runner: `node --test test.mjs`. The
 
 The implementation was also exercised in an isolated DSH `0.3.0-rc.4` home in read-only, workspace-write, and danger-full-access sessions: native `pwsh` was hidden from the model, `fastsh_run` and `fastsh_run_batch` executed built-ins, nested PowerShell, Git, Node, and cmd, and a stale direct `pwsh` call was denied.
 
-DSH `0.4.0-rc.1` was also tested: the plugin loaded and both tools ran.
-
 ## Development
 
 The package contains plain ESM and requires no DSH packages at runtime; it uses services supplied by DSH. It is in [index.js](index.js); `cordis.patch.yml` sets defaults and supplies the bundle row, and `test.mjs` is not part of the published package.
