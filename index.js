@@ -384,6 +384,26 @@ export function apply(ctx, config = {}) {
     }
   })
 
+  // Models frequently reuse the PowerShell tool's parameter names (`command`,
+  // `workdir`) for these tools. Accept them as aliases and reject a missing
+  // command here, instead of handing an undefined argv element to DSH.
+  const readRunArgs = (args) => {
+    const input = args !== null && typeof args === 'object' ? args : {}
+    const command = input.cmd ?? input.command
+    if (typeof command !== 'string' || command.trim() === '') {
+      throw new Error('cmd must be a non-empty string (fastsh_run takes `cmd`; `command` is accepted as an alias)')
+    }
+    return { command, cwd: input.cwd ?? input.workdir, timeoutMs: input.timeout_ms ?? input.timeoutMs }
+  }
+  const readBatchArgs = (args) => {
+    const input = args !== null && typeof args === 'object' ? args : {}
+    const cmds = input.cmds ?? input.commands
+    if (!Array.isArray(cmds)) throw new Error('cmds must be an array of command strings (fastsh_run_batch takes `cmds`; `commands` is accepted as an alias)')
+    if (cmds.length === 0) throw new Error('cmds must contain at least one command')
+    if (cmds.some((cmd) => typeof cmd !== 'string' || cmd.trim() === '')) throw new Error('cmds must contain only non-empty command strings')
+    return { cmds, cwd: input.cwd ?? input.workdir, timeoutMs: input.timeout_ms ?? input.timeoutMs, maxConcurrency: input.max_concurrency ?? input.maxConcurrency }
+  }
+
   const runParameters = {
     type: 'object',
     properties: {
@@ -512,39 +532,39 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register({
     name: RUN,
-    description: 'Run one POSIX/bash command with fastsh, the default Windows shell tool for ordinary command-line work and source or log searches. Supports fastsh built-ins (rg, fd, find, ls, sed, awk, jq, ...) and external Windows programs. Execute a PowerShell-specific snippet as pwsh -NoProfile -Command ... . Exit codes are returned as output, not errors; fastsh uses 124 for a timeout. Use the dedicated file tools for file changes and fastsh_run_batch for independent commands.',
+    description: 'Run one POSIX/bash command with fastsh, the default Windows shell tool for ordinary command-line work and source or log searches. Takes `cmd` and optional `cwd` and `timeout_ms`; the PowerShell tool names `command` and `workdir` are accepted as aliases. Supports fastsh built-ins (rg, fd, find, ls, sed, awk, jq, ...) and external Windows programs. Execute a PowerShell-specific snippet as pwsh -NoProfile -Command ... . Exit codes are returned as output, not errors; fastsh uses 124 for a timeout. Use the dedicated file tools for file changes and fastsh_run_batch for independent commands.',
     guidance: FASTSH_GUIDANCE,
     parameters: runParameters,
     output: { schema: RESULT_SCHEMA, render: renderResult },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const timeoutMs = requestedTimeout(args.timeout_ms, settings)
-      const cwd = await resolveCwd(args.cwd, exec)
+      const { command, cwd: argsCwd, timeoutMs: timeoutArg } = readRunArgs(args)
+      const timeoutMs = requestedTimeout(timeoutArg, settings)
+      const cwd = await resolveCwd(argsCwd, exec)
       const path = await binaryFor(exec.signal)
-      const argv = ['run', '--quiet', '--cwd', cwd.target, '--timeout-ms', String(timeoutMs), '--', args.cmd]
+      const argv = ['run', '--quiet', '--cwd', cwd.target, '--timeout-ms', String(timeoutMs), '--', command]
       return spawnFastsh(path, argv, undefined, cwd.spawn, cwd.target, exec.signal)
     },
   })
 
   ctx.tools.register({
     name: RUN_BATCH,
-    description: 'Use this default Windows shell tool for several independent commands in parallel. Each command uses the same cwd and timeout; fastsh returns one combined report in command order. Use fastsh_run for a single command.',
+    description: 'Use this default Windows shell tool for several independent commands in parallel. Takes `cmds` (an array of command strings; `commands` is accepted as an alias) and optional `cwd` (`workdir` alias), `timeout_ms`, and `max_concurrency`. Each command uses the same cwd and timeout; fastsh returns one combined report in command order. Use fastsh_run for a single command.',
     guidance: FASTSH_GUIDANCE,
     parameters: batchParameters,
     output: { schema: RESULT_SCHEMA, render: renderResult },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      if (args.cmds.length === 0) throw new Error('cmds must contain at least one command')
-      const timeoutMs = requestedTimeout(args.timeout_ms, settings)
-      const maxConcurrency = args.max_concurrency === undefined ? undefined : args.max_concurrency
+      const { cmds, cwd: argsCwd, timeoutMs: timeoutArg, maxConcurrency } = readBatchArgs(args)
+      const timeoutMs = requestedTimeout(timeoutArg, settings)
       if (maxConcurrency !== undefined && (!Number.isInteger(maxConcurrency) || maxConcurrency <= 0)) {
         throw new Error('max_concurrency must be a positive integer')
       }
-      const cwd = await resolveCwd(args.cwd, exec)
+      const cwd = await resolveCwd(argsCwd, exec)
       const path = await binaryFor(exec.signal)
       const argv = ['batch', '--stdin', '--cwd', cwd.target, '--timeout-ms', String(timeoutMs)]
       if (maxConcurrency !== undefined) argv.push('--max-concurrency', String(maxConcurrency))
-      return spawnFastsh(path, argv, JSON.stringify(args.cmds), cwd.spawn, cwd.target, exec.signal)
+      return spawnFastsh(path, argv, JSON.stringify(cmds), cwd.spawn, cwd.target, exec.signal)
     },
   })
 }

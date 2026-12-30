@@ -394,6 +394,43 @@ test('non-zero exits are returned as values, not thrown', async () => {
   assert.equal(h.tools.get('fastsh_run').output.render({}, value)[0].text.includes('[exit code: 1]'), true)
 })
 
+test('accepts PowerShell-style command and workdir aliases for fastsh_run', async () => {
+  const h = harness({ stdout: 'aliased\n' })
+  const value = await h.tools.get('fastsh_run').execute({ command: 'echo aliased', workdir: 'sub/dir', timeout_ms: 30000, timeoutMs: 99999 }, SESSION)
+  assert.equal(value.stdout, 'aliased\n')
+  assert.equal(h.spawns[0].argv.at(-1), 'echo aliased')
+  assert.equal(h.spawns[0].argv.includes('C:\\ws\\sub\\dir'), true)
+  assert.equal(h.spawns[0].argv[h.spawns[0].argv.indexOf('--timeout-ms') + 1], '30000')
+  assert.equal(h.spawns[0].argv.every((part) => typeof part === 'string'), true)
+})
+
+test('rejects a missing or non-string fastsh_run command before spawning', async () => {
+  const h = harness()
+  await assert.rejects(h.tools.get('fastsh_run').execute({ command_name: 'echo x' }, SESSION), /cmd must be a non-empty string/)
+  await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: '' }, SESSION), /cmd must be a non-empty string/)
+  await assert.rejects(h.tools.get('fastsh_run').execute({ cmd: 42 }, SESSION), /cmd must be a non-empty string/)
+  assert.equal(h.spawns.length, 0)
+})
+
+test('accepts commands, workdir, timeoutMs and maxConcurrency aliases for fastsh_run_batch', async () => {
+  const h = harness()
+  await h.tools.get('fastsh_run_batch').execute({ commands: ['echo A', 'echo B'], workdir: 'sub', timeoutMs: 5000, maxConcurrency: 2 }, SESSION)
+  const argv = h.spawns[0].argv
+  assert.deepEqual(JSON.parse(h.spawns[0].stdio.stdin.data), ['echo A', 'echo B'])
+  assert.equal(argv[argv.indexOf('--timeout-ms') + 1], '5000')
+  assert.equal(argv[argv.indexOf('--max-concurrency') + 1], '2')
+  assert.equal(argv.includes('C:\\ws\\sub'), true)
+})
+
+test('rejects malformed batch arguments before spawning', async () => {
+  const h = harness()
+  await assert.rejects(h.tools.get('fastsh_run_batch').execute({}, SESSION), /cmds must be an array/)
+  await assert.rejects(h.tools.get('fastsh_run_batch').execute({ cmds: 'echo x' }, SESSION), /cmds must be an array/)
+  await assert.rejects(h.tools.get('fastsh_run_batch').execute({ cmds: ['echo ok', undefined] }, SESSION), /non-empty command strings/)
+  await assert.rejects(h.tools.get('fastsh_run_batch').execute({ cmds: ['echo ok', '  '] }, SESSION), /non-empty command strings/)
+  assert.equal(h.spawns.length, 0)
+})
+
 test('empty cmds is rejected and invalid timeout is rejected', async () => {
   const h = harness()
   await assert.rejects(h.tools.get('fastsh_run_batch').execute({ cmds: [] }, SESSION), /at least one command/)
